@@ -181,6 +181,24 @@ To run a local copy while you change it, start Claude Code with
 each edit. `claude plugin validate .` checks it and `claude plugin test .`
 runs `tests/`.
 
+The mascot kit is a copy of
+[pixel-mascot](https://github.com/cheeseburgerhere/pixel-mascot), a
+standalone skill for animated pixel-art sprites, which is the source of
+truth. The copied files are `skills/vibe-mascot/KIT.md`, `LESSONS.md` and
+the kit in `scripts/` (`pixelkit.py`, `pixel_overrides.py`, `preview.py`,
+`studio/`). B-side's own layer is `SKILL.md`, `PANE_LESSONS.md`,
+`scripts/profile.json` and the two example builders. Change the kit in
+pixel-mascot, commit there, then refresh the copy from this folder:
+
+```
+python tools/sync_kit.py <path to a pixel-mascot checkout>
+```
+
+It copies those files from that checkout's last commit and records the
+commit in `skills/vibe-mascot/KIT_VERSION`. Then rebuild Miso and Bop with
+the skill's example builders and check they still match `mascots/` byte for
+byte.
+
 ## Turn it off
 
 - Off for now: `claude plugin disable b-side@b-side`, then `/reload-plugins`.

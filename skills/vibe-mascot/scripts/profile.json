@@ -1,0 +1,11 @@
+{
+  "states": [
+    { "class": "m-bounce", "name": "bounce", "label": "bounce · most music", "style": "--beat:.5s" },
+    { "class": "m-sway", "name": "sway", "label": "sway · chill / lo-fi", "style": "--beat:.75s" },
+    { "class": "m-bang", "name": "bang", "label": "bang · heavy", "style": "--beat:.35s" },
+    { "class": "m-sleep", "name": "sleep", "label": "sleep · silence", "style": "--beat:.5s" }
+  ],
+  "rootClass": "motion-always",
+  "swatches": { "var": "--vibe", "label": "vibe color", "colors": ["#8FA8E8", "#ED93B1", "#E24B4A", "#5DCAA5", "#FAC775", "#AFA9EC"] },
+  "workdir": "~/.claude/vibe/studio"
+}

@@ -1,4 +1,4 @@
-"""pixelkit: build animated pixel-art mascots for B-side as SVG.
+"""pixelkit: build animated pixel-art sprites (mascots) as SVG.
 
 A mascot is drawn on an N x N grid of cells. Cells are painted into named
 *parts* (groups that animate as one: back hair, body, head, a prop), each cell
@@ -12,7 +12,7 @@ Import it from a builder script next to it:
     s.paint("head", ellipse(16, 12, 10, 10), "hair")
     ...
     s.outline()               # every part gets its own full outline
-    svg = s.svg(style=STYLE, title="My mascot", size=128, layers=[...])
+    svg = s.svg(body, STYLE, title="My mascot", size=128, state="idle")
 
 Coordinates are (x, y) cells, x to the right, y down, 0-based.
 """
@@ -171,10 +171,15 @@ class Sprite:
         inner = "".join(f'<g class="{cls} s{i + 1}">{self.runs(self.inside(cells))}</g>' for i, cells in enumerate(frames))
         return f'<g class="{name}">{inner}</g>'
 
-    def svg(self, body, style, title, size):
-        """The finished SVG. `size` should be a whole multiple of the grid (n x 4)."""
+    def svg(self, body, style, title, size, state=None):
+        """The finished SVG. `size` should be a whole multiple of the grid (n x 4).
+
+        `state` is written as the root's class, so the file plays that state on
+        its own; an app switches states by changing the root's class.
+        """
+        root_class = f' class="{state}"' if state else ""
         return (
-            f'<svg viewBox="0 0 {self.n} {self.n}" width="{size}" height="{size}" '
+            f'<svg{root_class} viewBox="0 0 {self.n} {self.n}" width="{size}" height="{size}" '
             'xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">'
             f"<title>{title}</title><style>{style}</style>{body}</svg>\n"
         )

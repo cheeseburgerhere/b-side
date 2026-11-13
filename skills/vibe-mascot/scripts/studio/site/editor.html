@@ -31,9 +31,9 @@ kbd{border:1px solid var(--line);padding:0 4px;font:inherit}
 </style>
 </head>
 <body>
-<h1><span id="name">mascot</span> · pixel editor · <a href="index.html">all moods</a></h1>
+<h1><span id="name">mascot</span> · pixel editor · <a href="index.html">all states</a></h1>
 
-<div class="bar" id="moods"></div>
+<div class="bar" id="stateBar"></div>
 <div class="bar">
   <button id="t-paint" class="on" title="B">paint</button>
   <button id="t-erase" title="E">erase</button>
@@ -59,8 +59,8 @@ kbd{border:1px solid var(--line);padding:0 4px;font:inherit}
     <div class="box"><h2>saved, animated</h2><iframe id="live"></iframe></div>
     <div class="box hint">
       Pixels belong to parts (hair, a face, a hat…), so an edit moves with its part.
-      A part shown in several moods changes in all of them (see <i>shown in</i>);
-      faces and effects usually belong to one mood.<br>
+      A part shown in several states changes in all of them (see <i>shown in</i>);
+      faces and effects usually belong to one state.<br>
       <b>part: auto</b> paints into the top part under the cursor, or the nearest one on an empty cell.
       Erase removes the pixel from that part, showing what is behind.<br>
       <kbd>B</kbd> paint · <kbd>E</kbd> erase · <kbd>I</kbd> or <kbd>Alt</kbd>+click pick · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo · <kbd>Ctrl</kbd>+<kbd>S</kbd> save
@@ -69,23 +69,26 @@ kbd{border:1px solid var(--line);padding:0 4px;font:inherit}
 </div>
 
 <script>
-const N = 32, Z = 18;
-const MOODS = [["m-bounce", "bounce", ".5s"], ["m-sway", "sway", ".75s"], ["m-bang", "bang", ".35s"], ["m-sleep", "sleep", ".5s"]];
+const Z = 18;
+let N = 32;
 const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
-cv.width = cv.height = N * Z + 1;
 
-let info = { name: "mascot" }, base = "", fills = {}, keyOrder = [], baseCells = {}, visible = {}, edits = {}, saved = "{}";
-let mood = "m-bounce", tool = "paint", color = null, showGrid = true, showMarks = true;
+let info = { name: "mascot", states: [] }, base = "", fills = {}, keyOrder = [], baseCells = {}, visible = {}, edits = {}, saved = "{}";
+let current = null, tool = "paint", color = null, showGrid = true, showMarks = true;
 let undoStack = [], painting = false, hover = null;
 
 const $ = id => document.getElementById(id);
 const say = t => { $("msg").textContent = t; };
 const dirty = () => JSON.stringify(edits) !== saved;
 
+// The root gets the state's class (replacing any default state baked in) and style.
 function frameDoc(svg, cls, still) {
   const kill = still ? "*{animation:none!important;transition:none!important}" : "";
+  const state = info.states.find(s => s.class === cls);
+  const vars = state.style + (info.swatches ? `;${info.swatches.var}:${info.swatches.colors[0]}` : "");
+  const classes = [cls, info.rootClass].filter(Boolean).join(" ");
   return `<style>html,body{margin:0;background:transparent;overflow:hidden}svg{width:128px;height:128px;display:block}${kill}</style>` +
-    svg.replace("<svg ", `<svg class="${cls} motion-always" style="--beat:${MOODS.find(m => m[0] === cls)[2]};--vibe:#8FA8E8" `);
+    svg.replace(/<svg\b([^>]*?)\sclass="[^"]*"/, "<svg$1").replace("<svg ", `<svg class="${classes}" style="${vars}" `);
 }
 
 // Containers are <g>s that hold rects directly; their key is the owning part's
@@ -113,22 +116,26 @@ async function load() {
   say("loading…");
   info = await (await fetch("/api/info", { cache: "no-store" })).json();
   $("name").textContent = info.name; document.title = `${info.name} · pixel editor`;
+  if (!info.states.some(s => s.class === current)) current = info.states[0].class;
+  buildStates();
   base = await (await fetch("/api/base", { cache: "no-store" })).text();
+  N = +base.match(/viewBox="0 0 (\d+)/)[1];
+  cv.width = cv.height = N * Z + 1;
   edits = await (await fetch("/api/overrides", { cache: "no-store" })).json();
   saved = JSON.stringify(edits);
   undoStack = [];
   fills = {};
   const style = base.match(/<style>([\s\S]*?)<\/style>/)[1];
-  for (const m of style.matchAll(/([.\w,-]+)\{fill:(?:var\(--vibe,)?(#[0-9A-Fa-f]{6})/g))
+  for (const m of style.matchAll(/([.\w,-]+)\{fill:(?:var\(--[\w-]+,)?(#[0-9A-Fa-f]{6})/g))
     for (const c of m[1].split(",")) fills[c.replace(".", "")] = m[2];
   keyOrder = []; baseCells = {}; visible = {};
-  for (const [cls] of MOODS) {
+  for (const { class: cls } of info.states) {
     const f = await loadFrame(cls);
     const doc = f.contentDocument, vis = new Set();
     for (const g of containersOf(doc)) {
       const { key, col } = containerKey(g);
       if (!(key in baseCells)) { baseCells[key] = {}; keyOrder.push(key); }
-      if (cls === MOODS[0][0])
+      if (cls === info.states[0].class)
         for (const r of g.querySelectorAll(":scope > rect")) {
           const x = +r.getAttribute("x"), y = +r.getAttribute("y"), w = +r.getAttribute("width");
           for (let i = 0; i < w; i++) baseCells[key][`${x + i},${y}`] = col;
@@ -148,7 +155,7 @@ async function load() {
 
 const cellOf = (key, xy) => (edits[key] && xy in edits[key]) ? edits[key][xy] : (baseCells[key][xy] || null);
 
-function topAt(x, y, m = mood) {
+function topAt(x, y, m = current) {
   const xy = `${x},${y}`;
   for (let i = keyOrder.length - 1; i >= 0; i--) {
     const key = keyOrder[i];
@@ -191,7 +198,7 @@ function draw() {
   if (showMarks) {
     ctx.fillStyle = "#ff3b8b";
     for (const key in edits) {
-      if (!visible[mood].has(key)) continue;
+      if (!visible[current].has(key)) continue;
       for (const xy in edits[key]) {
         const [x, y] = xy.split(",").map(Number);
         if (y < N) ctx.fillRect(x * Z + Z / 2 - 1, y * Z + Z / 2 - 1, 4, 4);
@@ -208,7 +215,7 @@ function draw() {
 function status(x, y) {
   const t = topAt(x, y);
   if (!t) { $("status").innerHTML = `${x},${y} · empty`; return; }
-  const shownIn = MOODS.filter(([c]) => visible[c].has(t.key)).map(m => m[1]).join(", ");
+  const shownIn = info.states.filter(s => visible[s.class].has(t.key)).map(s => s.name).join(", ");
   $("status").innerHTML = `${x},${y} · <b>${t.cls}</b><br>part <b>${t.key}</b><br>shown in: ${shownIn}`;
 }
 
@@ -247,23 +254,23 @@ function buildPalette() {
 function buildLayers() {
   const s = $("layer"), keep = s.value;
   s.innerHTML = `<option value="auto">auto (top part)</option>` +
-    keyOrder.filter(k => visible[mood].has(k)).map(k => `<option>${k}</option>`).join("");
+    keyOrder.filter(k => visible[current].has(k)).map(k => `<option>${k}</option>`).join("");
   s.value = [...s.options].some(o => o.value === keep) ? keep : "auto";
 }
 
-function buildMoods() {
-  $("moods").innerHTML = "";
-  for (const [cls, label] of MOODS) {
+function buildStates() {
+  $("stateBar").innerHTML = "";
+  for (const { class: cls, name: label } of info.states) {
     const b = document.createElement("button");
-    b.textContent = label; b.className = cls === mood ? "on" : "";
-    b.onclick = () => { mood = cls; buildMoods(); buildLayers(); refreshLive(); draw(); };
-    $("moods").appendChild(b);
+    b.textContent = label; b.className = cls === current ? "on" : "";
+    b.onclick = () => { current = cls; buildStates(); buildLayers(); refreshLive(); draw(); };
+    $("stateBar").appendChild(b);
   }
 }
 
 async function refreshLive() {
   const svg = await (await fetch("/api/working", { cache: "no-store" })).text();
-  $("live").srcdoc = frameDoc(svg, mood, false);
+  $("live").srcdoc = frameDoc(svg, current, false);
 }
 
 function setTool(t) {
@@ -324,7 +331,7 @@ window.addEventListener("keydown", e => {
 });
 window.addEventListener("beforeunload", e => { if (dirty()) { e.preventDefault(); e.returnValue = ""; } });
 
-buildMoods(); setTool("paint"); load();
+setTool("paint"); load();
 </script>
 </body>
 </html>

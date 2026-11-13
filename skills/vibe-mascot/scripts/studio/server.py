@@ -1,16 +1,21 @@
-"""Mascot studio: watch all four moods animate and hand-edit pixels, for any mascot.
+"""Mascot studio: watch every state animate and hand-edit pixels, for any mascot.
 
-    python server.py --svg ~/.claude/vibe/mascots/<name>.svg --build ~/.claude/vibe/mascot-src/make_<name>.py
+    python server.py --svg <dir>/<name>.svg --build <dir>/make_<name>.py
     python server.py --svg some-mascot.svg        # a mascot with no builder
 
-Then open http://127.0.0.1:8765/ (moods) or /editor.html (pixel editor).
+Then open http://127.0.0.1:8765/ (all states) or /editor.html (pixel editor).
+
+States are the root classes the SVG's CSS styles (`.happy .head{...}`), found
+in the file; --states idle,happy picks and orders them. profile.json next to
+the kit's scripts, if there is one, can set state labels, a root style per
+state, color swatches and the folder for builder-less edits (SKILL.md).
 
 With --build, the builder (called as `python <builder> <out.svg>`, with the
 kit's folder on PYTHONPATH so it can sit anywhere) must end
 with `apply_overrides(...)` from pixel_overrides.py; hand edits live in
 `<name>_overrides.json` next to it and survive every rebuild. Without a builder,
-the studio keeps the untouched SVG and the edits in ~/.claude/vibe/studio/<name>/
-and writes the edited result back into the SVG on save.
+the studio keeps the untouched SVG and the edits in `<name>_studio/` beside the
+SVG and writes the edited result back into the SVG on save.
 
 Local only: it binds 127.0.0.1, and a save must carry the X-Mascot-Studio
 header, which a page from another site cannot send.
@@ -29,6 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(HERE)
 sys.path.insert(0, KIT)
 from pixel_overrides import apply_overrides  # noqa: E402
+from preview import find_states, load_profile  # noqa: E402
 
 NAME = re.compile(r"^[A-Za-z0-9_ |-]{1,80}$")
 
@@ -41,7 +47,7 @@ def run_builder(build, out, **env):
 
 
 class Mascot:
-    def __init__(self, svg, build=None, overrides=None):
+    def __init__(self, svg, build=None, overrides=None, workdir=None):
         self.svg = os.path.abspath(svg)
         self.name = os.path.splitext(os.path.basename(self.svg))[0]
         self.build = os.path.abspath(build) if build else None
@@ -49,7 +55,10 @@ class Mascot:
             self.overrides = overrides or os.path.join(os.path.dirname(self.build), f"{self.name}_overrides.json")
             self.base_file = None
         else:
-            work = os.path.join(os.path.expanduser("~/.claude/vibe/studio"), self.name)
+            if workdir:
+                work = os.path.join(os.path.expanduser(workdir), self.name)
+            else:
+                work = os.path.join(os.path.dirname(self.svg), f"{self.name}_studio")
             os.makedirs(work, exist_ok=True)
             self.overrides = overrides or os.path.join(work, "overrides.json")
             self.base_file = os.path.join(work, "base.svg")
@@ -80,13 +89,26 @@ class Mascot:
             return self.read(out)
 
     def save(self, edits):
-        with open(self.overrides, "w", encoding="utf-8") as f:
+        with open(self.overrides, "w", encoding="utf-8", newline="\n") as f:
             json.dump(edits, f, indent=1, sort_keys=True)
         if self.build:
             run_builder(self.build, self.svg)
         else:
-            with open(self.svg, "w", encoding="utf-8") as f:
+            with open(self.svg, "w", encoding="utf-8", newline="\n") as f:
                 f.write(self.edited(self.read(self.base_file)))
+
+
+def info(mascot, profile, given):
+    """What the pages need: the name and each state's class, labels and root style."""
+    if profile.get("states") and not given:
+        states = profile["states"]
+    else:
+        states = [{"class": c} for c in (given or find_states(mascot.read(mascot.svg)) or [""])]
+    states = [{"class": s["class"], "name": s.get("name") or s["class"] or "default",
+               "label": s.get("label") or s.get("name") or s["class"] or "default",
+               "style": s.get("style", "")} for s in states]
+    return {"name": mascot.name, "builder": bool(mascot.build), "states": states,
+            "rootClass": profile.get("rootClass", ""), "swatches": profile.get("swatches")}
 
 
 def valid(edits):
@@ -103,7 +125,7 @@ def valid(edits):
     return True
 
 
-def handler(mascot):
+def handler(mascot, profile, given):
     class Studio(SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=os.path.join(HERE, "site"), **kwargs)
@@ -122,7 +144,7 @@ def handler(mascot):
 
         def do_GET(self):
             routes = {
-                "/api/info": lambda: (json.dumps({"name": mascot.name, "builder": bool(mascot.build)}), "application/json"),
+                "/api/info": lambda: (json.dumps(info(mascot, profile, given)), "application/json"),
                 "/api/base": lambda: (mascot.base(), "image/svg+xml"),
                 "/api/working": lambda: (mascot.read(mascot.svg), "image/svg+xml"),
                 "/api/overrides": lambda: (json.dumps(mascot.edits()), "application/json"),
@@ -156,15 +178,18 @@ def handler(mascot):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--svg", required=True, help="the mascot SVG the pane loads")
+    ap.add_argument("--svg", required=True, help="the mascot SVG")
     ap.add_argument("--build", help="its builder script, called as `python <builder> <out.svg>`")
     ap.add_argument("--overrides", help="where hand edits live (default: next to the builder)")
+    ap.add_argument("--states", help="comma-separated states to show, in order (default: found in the SVG)")
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args()
-    mascot = Mascot(args.svg, args.build, args.overrides)
+    profile = load_profile()
+    given = [s for s in (args.states or "").split(",") if s]
+    mascot = Mascot(args.svg, args.build, args.overrides, profile.get("workdir"))
     print(f"{mascot.name} studio on http://127.0.0.1:{args.port}/  (pixel editor: /editor.html)")
     print(f"hand edits: {mascot.overrides}")
-    ThreadingHTTPServer(("127.0.0.1", args.port), handler(mascot)).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", args.port), handler(mascot, profile, given)).serve_forever()
 
 
 if __name__ == "__main__":

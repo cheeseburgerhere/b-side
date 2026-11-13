@@ -1,43 +1,83 @@
-"""Render a pixel mascot SVG to a PNG sheet: one still frame per mood.
+"""Render a pixel mascot SVG to a PNG sheet: one still frame per state.
 
-    python preview.py mascot.svg sheet.png [--scale 8]
+    python preview.py mascot.svg sheet.png [--scale 8] [--states idle,happy]
 
-Left to right: m-bounce, m-sway, m-bang, m-sleep. Pure standard library, no
-installs. It understands what pixelkit mascots use:
+States are classes the root <svg> can carry (`.happy .head{...}` styles the
+head in `happy`). Left to right, the sheet shows the states from --states, or
+else from profile.json next to this script, or else every state the SVG's CSS
+uses, in the order they first appear. Pure standard library, no installs. It
+understands what pixelkit mascots use:
   - <rect> cells inside nested <g class="..."> groups,
-  - fills from one-class CSS rules, `.a,.b{fill:#hex}` or `{fill:var(--vibe,#hex)}`
-    (the fallback hex stands in for the vibe color),
-  - visibility from opacity rules: `.x{opacity:0}` hides x in every mood,
-    `.m-bang .x{opacity:1}` shows it in one mood, later rules win.
+  - fills from one-class CSS rules, `.a,.b{fill:#hex}` or `{fill:var(--x,#hex)}`
+    (the fallback hex stands in for the variable),
+  - visibility from opacity rules: `.x{opacity:0}` hides x in every state,
+    `.happy .x{opacity:1}` shows it in one state, later rules win.
 It draws the resting pose only: animations (transforms, blinks) are ignored, so
-check motion live in the pane. Read the PNG to look at the sprite closely.
+check motion in the studio. Read the PNG to look at the sprite closely.
 """
+import json
+import os
 import re
 import struct
 import sys
 import zlib
 
-MOODS = ["m-bounce", "m-sway", "m-bang", "m-sleep"]
+PROFILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "profile.json")
 
 
-def visibility_rules(style):
-    """[(mood or None, class, visible)] in source order."""
+def load_profile():
+    """Optional settings for an app that shows the mascot (SKILL.md, "profile.json")."""
+    if not os.path.exists(PROFILE):
+        return {}
+    with open(PROFILE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def find_states(svg):
+    """State classes in first-use order: the first class of a descendant
+    selector (`.happy .head`) that no element in the drawing carries."""
+    style = re.search(r"<style>(.*?)</style>", svg, re.S).group(1)
+    drawing = svg.split("</style>", 1)[1]
+    used = {c for attr in re.findall(r'class="([^"]*)"', drawing) for c in attr.split()}
+    states = []
+    for selectors in re.findall(r"([^{}]+)\{", style):
+        for sel in selectors.split(","):
+            words = sel.split()
+            if len(words) >= 2 and re.fullmatch(r"\.[\w-]+", words[0]):
+                name = words[0][1:]
+                if name not in used and name not in states:
+                    states.append(name)
+    return states
+
+
+def states_for(svg, given=None):
+    """--states, else the profile's, else what the SVG uses, else one unnamed state."""
+    if given:
+        return given
+    profile = load_profile().get("states")
+    if profile:
+        return [s["class"] for s in profile]
+    return find_states(svg) or [""]
+
+
+def visibility_rules(style, states):
+    """[(state or None, class, visible)] in source order."""
     rules = []
     for selectors, value in re.findall(r"([^{}]+)\{opacity:([01])\}", style):
         for sel in selectors.split(","):
             words = sel.strip().split()
             if len(words) == 1 and words[0].startswith("."):
                 rules.append((None, words[0][1:], value == "1"))
-            elif len(words) == 2 and words[0].startswith(".m-"):
+            elif len(words) == 2 and words[0][1:] in states:
                 rules.append((words[0][1:], words[1][1:], value == "1"))
     return rules
 
 
-def is_visible(classes, mood, rules):
+def is_visible(classes, state, rules):
     for cls in classes:
         shown = True
-        for rule_mood, rule_cls, value in rules:
-            if rule_cls == cls and rule_mood in (None, mood):
+        for rule_state, rule_cls, value in rules:
+            if rule_cls == cls and rule_state in (None, state):
                 shown = value
         if not shown:
             return False
@@ -46,26 +86,32 @@ def is_visible(classes, mood, rules):
 
 def main():
     args = sys.argv[1:]
-    scale = 8
+    scale, given = 8, None
     if "--scale" in args:
         i = args.index("--scale")
         scale = int(args[i + 1])
         del args[i : i + 2]
+    if "--states" in args:
+        i = args.index("--states")
+        given = [s for s in args[i + 1].split(",") if s]
+        del args[i : i + 2]
     src_path, out_path = args
-    src = open(src_path, encoding="utf-8").read()
+    with open(src_path, encoding="utf-8") as f:
+        src = f.read()
+    states = states_for(src, given)
     style = re.search(r"<style>(.*?)</style>", src, re.S).group(1)
     fills = {}
-    for sel, col in re.findall(r"([.\w,-]+)\{fill:(?:var\(--vibe,)?(#[0-9A-Fa-f]{6})", style):
+    for sel, col in re.findall(r"([.\w,-]+)\{fill:(?:var\(--[\w-]+,)?(#[0-9A-Fa-f]{6})", style):
         for cls in sel.split(","):
             fills[cls.strip(".")] = col
-    rules = visibility_rules(style)
+    rules = visibility_rules(style, states)
     n = int(re.search(r'viewBox="0 0 (\d+)', src).group(1))
     side, gap = n * scale, 2 * scale
-    width = len(MOODS) * (side + gap) - gap
+    width = len(states) * (side + gap) - gap
     page, bg = (30, 30, 29), (42, 41, 40)
     img = [[page] * width for _ in range(side)]
 
-    for m, mood in enumerate(MOODS):
+    for m, state in enumerate(states):
         ox = m * (side + gap)
         for y in range(side):
             for x in range(side):
@@ -78,7 +124,7 @@ def main():
             if tok.group(0) == "</g>":
                 stack.pop()
                 continue
-            if not is_visible([c for g in stack for c in g], mood, rules):
+            if not is_visible([c for g in stack for c in g], state, rules):
                 continue
             col = next((fills[c] for g in reversed(stack) for c in g if c in fills), None)
             if not col:
@@ -100,8 +146,9 @@ def main():
         + chunk(b"IDAT", zlib.compress(raw))
         + chunk(b"IEND", b"")
     )
-    open(out_path, "wb").write(png)
-    print(f"wrote {out_path}: {', '.join(MOODS)}")
+    with open(out_path, "wb") as f:
+        f.write(png)
+    print(f"wrote {out_path}: {', '.join(s or '(no state)' for s in states)}")
 
 
 if __name__ == "__main__":
